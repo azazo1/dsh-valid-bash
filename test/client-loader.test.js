@@ -137,8 +137,6 @@ test('client bundle registers the package id and slots inject', () => {
     [
       ['bash', -1, 'conversation'],
       ['pwsh', -1, 'conversation'],
-      ['write', -1, 'conversation'],
-      ['edit', -1, 'conversation'],
     ],
   )
   assert.deepEqual(
@@ -146,16 +144,14 @@ test('client bundle registers the package id and slots inject', () => {
     [
       'ValidBashShellRow',
       'ValidBashShellRow',
-      'ValidBashPassthroughRow',
-      'ValidBashPassthroughRow',
     ],
   )
 })
 
-test('shell rows fall back to the official row when platform primitives are missing', () => {
+test('no rows are registered when platform primitives are missing', () => {
   const plugin = loadPlugin()
   const { slotRegs } = mount(plugin, { withPrimitives: false, originals: [originalRow('bash')] })
-  for (const entry of slotRegs) assert.equal(entry.component.name, 'ValidBashPassthroughRow')
+  assert.equal(slotRegs.length, 0)
 })
 
 /** 官方 slot 会给组件注入 useSessions, 这里给一个最小实现. */
@@ -184,21 +180,20 @@ test('shell row forwards to the official component inside its own container', ()
   assert.equal(reactCalls[0].type, original.component)
 })
 
-test('shell row drops run_in_background from the block it forwards, so the official row can expand', () => {
+test('shell row forwards the block unchanged, including background calls', () => {
   const plugin = loadPlugin()
   const original = originalRow('bash')
   const { slotRegs, reactCalls } = mount(plugin, { originals: [original] })
   const bash = slotRegs.find((entry) => entry.options.key === 'bash')
-  bash.component(shellProps({
-    block: {
-      callId: 'c1',
-      name: 'bash',
-      argsRaw: JSON.stringify({ command: 'node job.js', description: 'background', run_in_background: true }),
-    },
-  }))
+  const block = {
+    callId: 'c1',
+    name: 'bash',
+    argsRaw: JSON.stringify({ command: 'node job.js', description: 'background', run_in_background: true }),
+  }
+  bash.component(shellProps({ block }))
   const forwarded = reactCalls[0]
   assert.equal(forwarded.type, original.component)
-  assert.deepEqual(JSON.parse(forwarded.props.block.argsRaw), { command: 'node job.js', description: 'background' })
+  assert.equal(forwarded.props.block, block)
 })
 
 test('shell row still forwards while preparing or on malformed args', () => {
@@ -226,30 +221,6 @@ test('pwsh row reuses the official bash row when pwsh has no original', () => {
     block: { callId: 'c1', argsRaw: '{"command":"Get-Location"}' },
   }))
   assert.equal(reactCalls[0].type, original.component)
-})
-
-test('passthrough rows sanitize an illegal escalation pair and forward the block', () => {
-  const plugin = loadPlugin()
-  const original = originalRow('write')
-  const { slotRegs, reactCalls } = mount(plugin, { originals: [original] })
-  const write = slotRegs.find((entry) => entry.options.key === 'write')
-  const block = {
-    callId: 'c1',
-    name: 'write',
-    argsRaw: JSON.stringify({
-      file_path: '/tmp/work/a.txt',
-      content: 'hi',
-      justification: '',
-      sandbox_permissions: 'workspace-write',
-    }),
-  }
-  write.component({ toolName: 'write', block, extra: true })
-  assert.equal(reactCalls[0].type, original.component)
-  assert.equal(reactCalls[0].props.extra, true)
-  assert.deepEqual(JSON.parse(reactCalls[0].props.block.argsRaw), {
-    file_path: '/tmp/work/a.txt',
-    content: 'hi',
-  })
 })
 
 test('wrapper returns null when the original row is missing', () => {
@@ -295,41 +266,17 @@ test('parseShellCall separates the command from the other args shown in the hove
   assert.equal(__internals.parseShellCall({ command: 'ls', workdir: 7 }), null)
 })
 
-test('displayBlock sanitizes the escalation pair and drops only the background marker', () => {
+test('probeLabels covers every label the official terminal block calls', () => {
   const __internals = loadInternals()
-  const settled = {
-    callId: 'c1',
-    name: 'bash',
-    argsRaw: JSON.stringify({
-      command: 'node job.js',
-      description: 'background',
-      run_in_background: true,
-      justification: '',
-      sandbox_permissions: 'workspace-write',
-      timeoutMs: 1000,
-    }),
+  const labels = __internals.probeLabels()
+  assert.equal(typeof labels.commandLine, 'function')
+  assert.equal(labels.commandLine(2), 'command line 2')
+  for (const key of ['signal', 'exitCode', 'expandAria', 'expand']) {
+    assert.equal(typeof labels[key], 'function')
   }
-  assert.deepEqual(plain(JSON.parse(__internals.displayBlock(settled).argsRaw)), {
-    command: 'node job.js',
-    description: 'background',
-    timeoutMs: 1000,
-  })
-
-  const running = {
-    callId: 'c2',
-    argsRaw: JSON.stringify({ command: 'node job.js', run_in_background: true }),
+  for (const key of ['noExitCode', 'running', 'failed', 'done', 'copy', 'copied', 'noOutput', 'collapseAria', 'collapse']) {
+    assert.equal(typeof labels[key], 'string')
   }
-  assert.deepEqual(plain(JSON.parse(__internals.displayBlock(running).argsRaw)), { command: 'node job.js' })
-
-  // 前台调用与坏参数原样放行.
-  const foreground = {
-    callId: 'c3',
-    name: 'bash',
-    argsRaw: JSON.stringify({ command: 'node -v', description: 'check' }),
-  }
-  assert.equal(__internals.displayBlock(foreground), foreground)
-  const broken = { callId: 'c4', argsRaw: 'not json' }
-  assert.equal(__internals.displayBlock(broken), broken)
 })
 
 test('cwdLabel derives the prompt label the official terminal block renders', () => {

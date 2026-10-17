@@ -98,7 +98,6 @@ jobs:
         run: |
           set -euo pipefail
           node --check lib/index.js
-          node --check lib/sanitize.js
           node --check lib/client.js
           test -s lib/index.js
           test -s lib/client.js
