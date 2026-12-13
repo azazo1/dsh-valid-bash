@@ -3,6 +3,19 @@
   "version": "0.1.0",
   "description": "放宽 dsh 沙箱提权参数校验: 同模式提权请求直接放行, 空 justification 也允许, 并给 Web 的 bash / pwsh 卡片补参数浮层与 Shift 复制命令.",
   "type": "module",
+  "engines": {
+    "dsh": "^0.3.0-rc.1"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-session-data": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-projection": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-system-prompt": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-bash": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-pwsh": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tool-registry-native": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.1"
+  },
   "main": "./lib/index.js",
   "exports": {
     ".": "./lib/index.js",

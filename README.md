@@ -1,15 +1,10 @@
 # dsh-valid-bash
 
-放宽 dsh 沙箱提权参数校验的插件, 作用于 bash, pwsh, write, edit 工具. 同时给 Web 对话里的 bash / pwsh 卡片补上参数 hover 浮层与复制按钮的 Shift 行为.
+放宽 DSH 沙箱提权参数校验的插件, 作用于 bash, pwsh, write, edit 和 apply_patch 工具. 同时给 Web 对话里的 bash / pwsh 卡片补上参数 hover 浮层与复制按钮的 Shift 行为.
 
 ## 解决的问题
 
-dsh 的沙箱工具在收到 `sandbox_permissions` / `justification` 参数时, 会在执行前做两层校验:
-
-1. `justification` 必须是非空字符串, 否则报 `invalid justification: expected a non-empty sentence`.
-2. 请求的模式必须严格宽于当前有效模式, 否则报 `sandbox escalation to "<mode>" is not strictly wider than this call's current "<mode>" mode`.
-
-这两层校验导致一些本可直接执行的调用被拒绝, 例如当前已是 `workspace-write`, 模型却显式传了 `sandbox_permissions: "workspace-write"`.
+DSH 0.3.0-rc.1 已将同模式或更窄的有效请求按当前权限执行. bash 和文件工具还会忽略同模式请求中缺失或空白的 `justification`. pwsh 仍会先校验参数配对和说明, 真正扩大权限的请求也仍需提供非空说明. 插件统一处理这些差异, 保留 DSH 的审批流程.
 
 Web 卡片在 0.2.0 还有第三层问题: `ui-tool` 的 `validEscalationFields` 用同样的规则判断能否展开. 模型只要带上空 `justification` 或无效的 `sandbox_permissions`, 命令即使已经跑完, 卡片也会保持折叠. 0.2.1 已经删除这个判定, 这部分不再需要插件处理.
 
@@ -17,7 +12,7 @@ Web 卡片在 0.2.0 还有第三层问题: `ui-tool` 的 `validEscalationFields`
 
 ## 特性
 
-- 在 `tools/execute` 阶段拦截 bash, pwsh, write, edit 工具的提权参数并归一化.
+- 在 `tools/execute` 阶段统一处理 bash, pwsh, write, edit 和 apply_patch 工具的提权参数.
 - 同模式提权请求 (如请求 `workspace-write` 而当前已是 `workspace-write`) 剥离提权参数, 直接以当前模式执行, 不再报错.
 - 空 `justification` 不再被拒: 合法升级场景自动补默认说明, 无需升级场景直接剥离参数.
 - 合法升级审批不被绕过: 例如 `read-only` 请求 `workspace-write` 仍走正常用户审批流程.
@@ -34,6 +29,8 @@ Web 卡片在 0.2.0 还有第三层问题: `ui-tool` 的 `validEscalationFields`
 长命令横向滚动, 后台调用的命令展示与卡片展开都由官方 0.2.1 提供. 插件不再改写渲染用的 block, 也不接管展开行为. 命令文本的完整查看交给官方滚动和选中, 不再额外做命令浮层. write / edit 卡片保持官方实现, 插件不注册它们.
 
 ### 上游变更提示
+
+Host 只替换 bash 和 pwsh 的 `sandbox_permissions` 参数说明. 上游说明变化或字段不可写时保留原值, 每种工具只告警一次. 独立的系统提示段不依赖参数文案. 文件工具沿用宿主原文.
 
 卡片挂载时会跑一次结构探针: 离屏渲染一个官方终端块, 在它身上真跑一遍插件接入 (参数浮层, 变更提示, 接住官方按钮), 并确认这些接入点仍然落在官方结构里 (命令行, 官方复制按钮, 输出区, 行根节点). 结果缓存一次, 供所有卡片共用.
 
@@ -53,7 +50,7 @@ dsh plugin --profile web add azazo1/dsh-valid-bash
 
 桌面端装进 `desktop` profile. 它由 Electron 应用独占管理, `dsh plugin` 会拒绝 `--profile desktop`, 所以要用应用内的插件管理器: 在插件页的安装入口填上面命令里对应的包名或本地目录. 装上后重启应用, 窗口刷新一次.
 
-引擎版本线要求 `@deepseek-ai/dsh-*` 不低于 `0.2.1-rc.1`, 且仍在 `0.2.x` 上. 更早的引擎线没有 `commandLine` 标签与 `data-command-text` 结构, 探针会提示卡片已变更.
+支持的 DSH 版本范围为 `^0.3.0-rc.1`.
 
 web 与 desktop 两个 profile 跑的是同一套 Web 应用, 桌面端只是多起一个 Host 子进程并给 `<html>` 打上平台标记, 所以同一份包在两边通用, 不需要分别构建.
 

@@ -20,6 +20,7 @@ function loadPlugin() {
   const registrations = []
   vm.runInNewContext(source, {
     Promise,
+    MutationObserver: class { observe() {} disconnect() {} },
     document: documentMock,
     window: {
       __ModuleLoader__: {
@@ -154,12 +155,10 @@ test('no rows are registered when platform primitives are missing', () => {
   assert.equal(slotRegs.length, 0)
 })
 
-/** 官方 slot 会给组件注入 useSessions, 这里给一个最小实现. */
 const shellProps = (overrides) => ({
   toolName: 'bash',
   phase: 'start',
   sessionId: 's1',
-  useSessions: (selector) => selector({ byId: { s1: { cwd: '/w/app' } } }),
   ...overrides,
 })
 
@@ -279,12 +278,27 @@ test('probeLabels covers every label the official terminal block calls', () => {
   }
 })
 
-test('cwdLabel derives the prompt label the official terminal block renders', () => {
-  const __internals = loadInternals()
-  assert.equal(__internals.cwdLabel('/Users/me/pjs/dsh-plugins/dsh-valid-bash'), 'dsh-valid-bash')
-  assert.equal(__internals.cwdLabel('C:\\work\\demo'), 'demo')
-  assert.equal(__internals.cwdLabel('/Users/me', '/Users/me'), '~')
-  assert.equal(__internals.cwdLabel(undefined), '$')
+test('悬停首行提示符时显示参数, 不依赖目录名', () => {
+  const { attachTerminal } = loadInternals()
+  const handlers = new Map()
+  const prompt = {
+    textContent: '~',
+    addEventListener: (name, fn) => handlers.set(name, fn),
+    removeEventListener: name => handlers.delete(name),
+    getBoundingClientRect: () => ({ left: 4, bottom: 24 }),
+  }
+  let tip
+  const dispose = attachTerminal({
+    append: node => { tip = node },
+    querySelector: selector => selector === '[data-terminal-banner] [data-terminal-prompt]' ? prompt : null,
+    getBoundingClientRect: () => ({ left: 0, top: 0 }),
+  }, { argsLabel: '{}' })
+  handlers.get('mouseenter')({ currentTarget: prompt })
+  assert.equal(tip.hidden, false)
+  handlers.get('mouseleave')()
+  assert.equal(tip.hidden, true)
+  dispose()
+  assert.equal(handlers.size, 0)
 })
 
 test('probeNotice names the plugin version and distinguishes a broken probe', () => {

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { apply } from '../lib/index.js'
+import { Context } from '@deepseek-ai/cordis'
+import Tools from '@deepseek-ai/dsh-tools'
+import { ToolEntries, ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import * as plugin from '../lib/index.js'
 
 // 官方 sandbox_permissions 描述与插件放宽后的描述 (与 inject-prompt.js 保持一致).
 const OFFICIAL = 'The narrowest wider sandbox mode for a one-shot retry of the exact command the sandbox just denied; the retry asks the user for approval.'
-const RELAXED = 'The narrowest wider sandbox mode. Normally for a one-shot retry of the exact command the sandbox just denied, but also valid on a first attempt when the wider access is already known to be required; the request asks the user for approval.'
 
 function bashParameters() {
   return {
@@ -17,140 +19,99 @@ function bashParameters() {
   }
 }
 
-function createCtx({ provideSystemPrompt = true } = {}) {
-  const sections = []
-  const events = []
-  const listeners = new Map()
-  // agent 平面上的工具: scope -> 工具名 -> 定义.
-  const agentTools = new Map()
-
-  const ctx = {
-    inject(dependencies, callback) {
-      if (dependencies.includes('systemPrompt') && !provideSystemPrompt) return
-      callback({
-        inject: ctx.inject,
-        on: ctx.on,
-        get: ctx.get,
-        systemPrompt: dependencies.includes('systemPrompt')
-          ? {
-            section(section) {
-              sections.push(section)
-              return () => {}
-            },
-            getSectionOrder(name) {
-              return name === 'TOOL_PWSH' ? 200 : 0
-            },
-          }
-          : undefined,
-        tools: dependencies.includes('tools') ? ctx.tools : undefined,
-      })
-    },
-    on(event, listener) {
-      events.push(event)
-      const list = listeners.get(event) ?? []
-      list.push(listener)
-      listeners.set(event, list)
-      return () => {}
-    },
-    get(name) {
-      if (name === 'tools') return ctx.tools
-      return undefined
-    },
-    tools: {
-      get(name, scope) {
-        if (scope !== undefined && scope !== null && typeof scope === 'object') {
-          return agentTools.get(scope)?.get(name)
-        }
-        return undefined
-      },
-    },
-  }
-
+function tool(name) {
   return {
-    ctx,
-    sections,
-    events,
-    emit(event, payload) {
-      for (const listener of listeners.get(event) ?? []) listener(payload)
-    },
-    setAgentTool(scope, name, definition) {
-      const layer = agentTools.get(scope) ?? new Map()
-      layer.set(name, definition)
-      agentTools.set(scope, layer)
-    },
-    /** 走一次 system-prompt/assemble; next() 原样返回传入的载荷. */
-    async assemble(presentation, context = {}) {
-      const listener = (listeners.get('system-prompt/assemble') ?? [])[0]
-      assert.ok(listener, 'assemble listener must be registered')
-      return listener(presentation, context, async () => presentation)
-    },
+    name, description: name, parameters: bashParameters(),
+    output: { schema: { type: 'string' }, render: (_, text) => [{ type: 'text', text }] },
+    async execute(args) { return JSON.stringify(args) },
   }
 }
 
-test('apply 不直接读 ctx.systemPrompt, 避免 without inject 抛错', () => {
-  const { ctx, sections, events } = createCtx({ provideSystemPrompt: false })
-  apply(ctx)
-  assert.deepEqual(sections, [])
-  assert.deepEqual(events, ['tools/change', 'agent/created', 'system-prompt/assemble', 'tools/execute'])
-})
+async function setup(t) {
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const agent = { id: 'first', session: {} }
+  const sections = []
+  let project
+  ctx.provide('systemPrompt', {
+    tools(callback) { project = callback },
+    getSectionOrder: () => 200,
+    section(section) { sections.push(section) },
+  })
+  ctx.provide('agents', { list: () => [agent] })
+  ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write' }) })
+  await ctx.plugin(Tools)
+  const declare = () => project({ scope: agent, toolStep: ToolStep.capture(ctx.tools, agent) }).schemas
+  const execute = async (name, args) => {
+    const { results } = await ctx.tools.execute({
+      agent, toolStep: ToolStep.capture(ctx.tools, agent), signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: 'call', name, arguments: JSON.stringify(args) }],
+    })
+    assert.equal(results[0].result.isError, false)
+    return JSON.parse(results[0].result.value)
+  }
+  return { ctx, agent, sections, declare, execute }
+}
 
-test('有 systemPrompt 时把提权段落挂到 TOOL_PWSH 后面', () => {
-  const { ctx, sections } = createCtx()
-  apply(ctx)
-  assert.equal(sections.length, 1)
-  assert.equal(sections[0].name, 'dsh-valid-bash:escalation')
+test('加载时更新已有 Agent 的工具投影, 注册表替换和卸载后恢复原定义', async t => {
+  const { ctx, sections, declare } = await setup(t)
+  const unset = ctx.tools.setRoot(new ToolEntries('native'))
+  const first = tool('bash')
+  const unregister = ctx.tools.register(first)
+  const fiber = await ctx.plugin(plugin)
   assert.equal(sections[0].order, 201)
+  const field = first.parameters.properties.sandbox_permissions
+  assert.notEqual(field.description, OFFICIAL)
+  assert.equal(declare()[0].parameters.properties.sandbox_permissions.description, field.description)
+  unset()
+  assert.equal(field.description, OFFICIAL)
+  ctx.tools.setRoot(new ToolEntries('replacement'))
+  assert.notEqual(field.description, OFFICIAL)
+  unregister()
+  assert.equal(field.description, OFFICIAL)
+  const replacement = tool('bash')
+  ctx.tools.register(replacement)
+  assert.notEqual(replacement.parameters.properties.sandbox_permissions.description, OFFICIAL)
+  await fiber.dispose()
+  assert.equal(replacement.parameters.properties.sandbox_permissions.description, OFFICIAL)
 })
 
-test('dsh 0.2.2 起装配对象没有 tools: 不抛错, 原样返回', async () => {
-  const { ctx, assemble } = createCtx()
-  apply(ctx)
-  const presentation = { sections: [], contexts: [], variables: {} }
-  assert.equal(await assemble(presentation), presentation)
+test('共享工具定义在最后一个 Agent 释放时还原, 不覆盖其他插件后写的说明', async t => {
+  const { ctx, agent } = await setup(t)
+  const fiber = await ctx.plugin(plugin)
+  const second = { id: 'second' }
+  await ctx.serial('agent/created', { agent: second })
+  ctx.tools.setRoot(new ToolEntries('native'))
+  const pwsh = tool('pwsh')
+  ctx.tools.register(pwsh)
+  const field = pwsh.parameters.properties.sandbox_permissions
+  ctx.emit('agent/disposed', { agent })
+  assert.notEqual(field.description, OFFICIAL)
+  ctx.emit('agent/disposed', { agent: second })
+  assert.equal(field.description, OFFICIAL)
+  await ctx.serial('agent/created', { agent })
+  field.description = 'custom'
+  await fiber.dispose()
+  assert.equal(field.description, 'custom')
 })
 
-test('dsh 0.2.1 的装配对象仍带 tools: 改下发的副本', async () => {
-  const { ctx, assemble } = createCtx()
-  apply(ctx)
-  const original = bashParameters()
-  const presentation = { tools: [{ name: 'bash', parameters: original }] }
-  const assembled = await assemble(presentation)
-  assert.notEqual(assembled, presentation)
-  assert.notEqual(assembled.tools[0].parameters, original)
-  assert.equal(assembled.tools[0].parameters.properties.sandbox_permissions.description, RELAXED)
-  // 原副本保持不变.
-  assert.equal(original.properties.sandbox_permissions.description, OFFICIAL)
-})
-
-test('agent/created 时改 agent 平面的活定义 (0.2.2 首轮就能看到)', () => {
-  const { ctx, emit, setAgentTool } = createCtx()
-  apply(ctx)
-  const agent = { sessionId: 'agent-plane' }
-  const definition = { parameters: bashParameters() }
-  setAgentTool(agent, 'bash', definition)
-  emit('agent/created', { agent })
-  assert.equal(definition.parameters.properties.sandbox_permissions.description, RELAXED)
-})
-
-test('assemble 时顺手记下 context.scope 并补活定义', async () => {
-  const { ctx, assemble, setAgentTool } = createCtx()
-  apply(ctx)
-  const scope = { scopeId: 'agent-plane' }
-  const definition = { parameters: bashParameters() }
-  setAgentTool(scope, 'pwsh', definition)
-  await assemble({ sections: [], contexts: [], variables: {} }, { scope })
-  assert.equal(definition.parameters.properties.sandbox_permissions.description, RELAXED)
-})
-
-test('重新注册后 tools/change 会再补一次 agent 平面的活定义', () => {
-  const { ctx, emit, setAgentTool } = createCtx()
-  apply(ctx)
-  const agent = { sessionId: 'agent-plane' }
-  setAgentTool(agent, 'bash', { parameters: bashParameters() })
-  emit('agent/created', { agent })
-  // bash 因 jobs 就绪重新注册, 得到新定义对象.
-  const reRegistered = { parameters: bashParameters() }
-  setAgentTool(agent, 'bash', reRegistered)
-  emit('tools/change')
-  assert.equal(reRegistered.parameters.properties.sandbox_permissions.description, RELAXED)
+test('真实工具调度保留合法升级请求, 同模式清理参数, 卸载后恢复原调用', async t => {
+  const { ctx, execute } = await setup(t)
+  ctx.tools.setRoot(new ToolEntries('native'))
+  const fiber = await ctx.plugin(plugin)
+  const args = { command: 'pwd', sandbox_permissions: 'workspace-write', justification: '' }
+  for (const name of ['bash', 'pwsh', 'write', 'edit', 'apply_patch']) {
+    ctx.tools.register(tool(name))
+    assert.deepEqual(await execute(name, args), { command: 'pwd' })
+    const wider = { ...args, sandbox_permissions: 'danger-full-access' }
+    const normalized = await execute(name, wider)
+    assert.equal(normalized.sandbox_permissions, wider.sandbox_permissions)
+    assert.ok(normalized.justification.trim())
+    wider.justification = 'reason'
+    assert.deepEqual(await execute(name, wider), wider)
+  }
+  ctx.tools.register(tool('other'))
+  assert.deepEqual(await execute('other', args), args)
+  await fiber.dispose()
+  assert.deepEqual(await execute('bash', args), args)
 })
