@@ -15,14 +15,16 @@ const documentMock = {
   head: { appendChild() {} },
 }
 
-function loadPlugin() {
+function loadPlugin({ document = documentMock, window = {} } = {}) {
   /** @type {Array<{ id: string, factory: Function }>} */
   const registrations = []
   vm.runInNewContext(source, {
     Promise,
+    queueMicrotask,
     MutationObserver: class { observe() {} disconnect() {} },
-    document: documentMock,
+    document,
     window: {
+      ...window,
       __ModuleLoader__: {
         load(registration) {
           registrations.push(registration)
@@ -276,6 +278,42 @@ test('probeLabels covers every label the official terminal block calls', () => {
   for (const key of ['noExitCode', 'running', 'failed', 'done', 'copy', 'copied', 'noOutput', 'collapseAria', 'collapse']) {
     assert.equal(typeof labels[key], 'string')
   }
+})
+
+test('React 延迟提交时探针不会提前缓存结构变更, 提交后仍能识别缺失的终端块', async () => {
+  let rendered
+  let inspections = 0
+  let unmounts = 0
+  let removed = false
+  const container = {
+    style: {},
+    appendChild() {},
+    setAttribute() {},
+    querySelector() { inspections++; return null },
+    remove() { removed = true },
+  }
+  const plugin = loadPlugin({
+    document: { body: { appendChild() {} }, createElement: () => container },
+    window: { setTimeout, clearTimeout },
+  })
+  const modules = {
+    react: reactMock([]),
+    'react-dom/client': { createRoot: () => ({
+      render(element) { rendered = element },
+      unmount() { unmounts++ },
+    }) },
+    '@deepseek-ai/dsh-client-ui-primitives': primitivesMock,
+  }
+  const { runStructureProbe } = plugin.factory(id => modules[id]).__internals
+  const pending = runStructureProbe()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(inspections, 0)
+  assert.equal(runStructureProbe(), pending)
+  rendered.props.ref(container)
+  assert.equal(unmounts, 0)
+  assert.deepEqual(plain(await pending), { status: 'mismatch', detail: 'block' })
+  assert.equal(unmounts, 1)
+  assert.equal(removed, true)
 })
 
 test('悬停首行提示符时显示参数, 不依赖目录名', () => {
