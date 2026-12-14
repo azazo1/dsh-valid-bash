@@ -93,6 +93,14 @@ jobs:
         with:
           ref: ${{ needs.version.outputs.source_ref }}
 
+      - name: 准备 pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          version: '12.16.1'
+
+      - name: 安装测试依赖
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
       - name: 校验插件入口
         shell: bash
         run: |
